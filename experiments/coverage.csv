@@ -1,0 +1,10 @@
+profile,font,profile_size,covered,coverage_pct,glyph_bytes,pages,container_bytes,pct_of_full,pct_of_6mb
+ascii,/tmp/undotum.cjkf,95,94,98.9%,1504,1,1733,0.3%,0.03%
+ko-essential,/tmp/undotum.cjkf,3700,3694,99.8%,109248,63,114189,19.3%,1.81%
+ko-modern,/tmp/undotum.cjkf,11267,11266,100.0%,359008,45,362581,61.3%,5.76%
+ko-full,/tmp/undotum.cjkf,17142,17136,100.0%,539392,145,550565,93.1%,8.75%
+zh-gb2312,/tmp/undotum.cjkf,7540,3375,44.8%,101472,89,108389,18.3%,1.72%
+zh-big5,/tmp/undotum.cjkf,13801,4928,35.7%,152944,95,160317,27.1%,2.55%
+ja-jis0208,/tmp/undotum.cjkf,6974,4681,67.1%,144720,93,151941,25.7%,2.42%
+towns-romdelta,/tmp/undotum.cjkf,14913,14913,100.0%,436416,152,448121,75.8%,7.12%
+all (font),/tmp/undotum.cjkf,19528,19528,100.0%,579488,155,591421,100.0%,9.40%
