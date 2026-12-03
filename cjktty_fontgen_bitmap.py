@@ -154,7 +154,9 @@ def convert_bitmap(args):
             f.write(bytes(out))
         print(f"wrote {args.output} ({len(out)} bytes)")
     else:
-        write_header(bytes(out), args.output, args.size)
+        write_header(bytes(out), args.output, args.size,
+                     license_spdx=getattr(args, 'license_spdx', 'GPL-2.0'),
+                     license_note=getattr(args, 'license_note', None))
 
 
 def main():
@@ -179,6 +181,10 @@ def main():
                    help='comma separated hex ranges to blank, e.g. "3040-30ff"')
     p.add_argument('--raw', action='store_true',
                    help='write raw bytes instead of C header')
+    p.add_argument('--license-spdx', default='GPL-2.0',
+                   help='SPDX license identifier written into the generated header. Must reflect the SOURCE FONT license (e.g. "OFL-1.1", "IPA", "GPL-2.0+"), NOT the converter license')
+    p.add_argument('--license-note',
+                   help='freeform license attribution lines embedded as comments in the header')
     args = p.parse_args()
     if not os.path.exists(args.font):
         sys.exit(f"font not found: {args.font}")

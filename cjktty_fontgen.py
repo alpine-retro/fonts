@@ -35,6 +35,21 @@ try:
 except ImportError:
     sys.exit("freetype-py is required: pip install freetype-py")
 
+# --- glyph IR status enum: why a cell is or isn't populated ---
+# Mirror of the spec in SPARSE_FORMAT.md. The sparse format only emits
+# coverage/width bitmaps, but the IR tracks detailed reasons so the build
+# report can explain why a glyph didn't make it.
+
+from enum import IntEnum
+
+class GlyphStatus(IntEnum):
+    MISSING = 0     # not in font's cmap
+    PRESENT = 1     # rendered ink
+    BLANK = 2       # legitimate blank (whitespace); stored as zeros
+    REJECTED = 3    # quality check failed
+    EXCLUDED = 4    # user excluded via --exclude-ranges
+    ZERO_WIDTH = 5  # combining/format chars
+
 # --- width classification (mirrors gen_ucs_width_table.py, BMP only) ---
 
 KNOWN_ZERO_WIDTH = (0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF)
@@ -103,14 +118,21 @@ def render_glyph(face, gid, em, threshold, embolden=0):
 
     Returns float array shaped (em, em) with ink coverage 0..1.
     embolden: horizontal/vertical stem strength in 1/64 units of a pixel at the
-    current size — passed to FT_GlyphSlot_Embolden as vector-outline stroke
-    widening BEFORE rasterization. This is cleaner than post-render bitmap
+    current render size — passed to FT_Outline_EmboldenXY, which widens the
+    vector outline BEFORE rasterization. This is cleaner than post-render bitmap
     dilation: vector widening preserves stroke geometry rather than smearing.
+    NOTE: FT_GlyphSlot_Embolden has a fixed internal strength and ignores any
+    magnitude, so we go through the outline API to honor the numeric value.
     """
     face.set_pixel_sizes(0, em)
     face.load_glyph(gid, freetype.FT_LOAD_TARGET_NORMAL | freetype.FT_LOAD_NO_HINTING)
     if embolden:
-        freetype.FT_GlyphSlot_Embolden(face.glyph._FT_GlyphSlot)
+        # bitmap strikes have no outline; guard against non-outline formats
+        if face.glyph.format == freetype.FT_GLYPH_FORMAT_OUTLINE:
+            freetype.FT_Outline_EmboldenXY(face.glyph.outline._FT_Outline,
+                                           embolden, embolden)
+        else:
+            freetype.FT_GlyphSlot_Embolden(face.glyph._FT_GlyphSlot)
     face.glyph.render(freetype.FT_RENDER_MODE_NORMAL)
     bm = face.glyph.bitmap
     w, h = bm.width, bm.rows
@@ -161,18 +183,38 @@ def render_glyph(face, gid, em, threshold, embolden=0):
 
 
 class RasterCache:
-    def __init__(self, face, em, threshold, embolden=0):
-        self.face = face
+    """Caches rendered glyphs keyed by (face_index, glyph_id).
+
+    Glyph IDs are per-face in a TTC, so callers pass the face index together
+    with the glyph id. FreeType face objects are opened lazily per referenced
+    index and kept in self.faces; the constructor's `face` argument seeds the
+    cache for its own index.
+    """
+    def __init__(self, face, face_index, font_path, em, threshold, embolden=0):
+        self.font_path = font_path
         self.em = em
         self.threshold = threshold
         self.embolden = embolden
+        self.faces = {face_index: face}
         self.cache = {}
 
-    def get(self, gid):
-        if gid not in self.cache:
-            self.cache[gid] = render_glyph(self.face, gid, self.em, self.threshold,
+    def _face(self, face_index):
+        if face_index not in self.faces:
+            if self.font_path is None:
+                raise RuntimeError(
+                    f"cannot open face index {face_index}: font path unknown")
+            self.faces[face_index] = freetype.Face(self.font_path,
+                                                   index=face_index)
+        return self.faces[face_index]
+
+    def get(self, key):
+        """key is (face_index, glyph_id)."""
+        if key not in self.cache:
+            face_index, gid = key
+            self.cache[key] = render_glyph(self._face(face_index), gid,
+                                           self.em, self.threshold,
                                            embolden=self.embolden)
-        return self.cache[gid]
+        return self.cache[key]
 
 
 def _frac_weights(edges, n):
@@ -322,13 +364,19 @@ def convert(args):
             face.set_var_named_instance(args.instance)
         except Exception as e:
             sys.exit(f"cannot select named instance '{args.instance}': {e}")
+
+    # cmap values are (face_index, glyph_id) tuples: glyph IDs are per-face in
+    # a TTC, so merging cmaps across faces without tracking which face each
+    # entry came from silently renders wrong glyphs. RasterCache keys on the
+    # same tuple and lazily opens one FreeType face per referenced index.
     if args.charcode_faces:
         cmap = {}
         for fi in (int(x) for x in args.charcode_faces.split(',')):
             for cp, gid in load_cmap(args.font, fi).items():
-                cmap.setdefault(cp, gid)
+                cmap.setdefault(cp, (fi, gid))
     else:
-        cmap = load_cmap(args.font, args.face_index)
+        cmap = {cp: (args.face_index, gid)
+                for cp, gid in load_cmap(args.font, args.face_index).items()}
     if not cmap:
         sys.exit("no unicode cmap found in font")
     print(f"cmap: {len(cmap)} BMP code points", file=sys.stderr)
@@ -336,7 +384,8 @@ def convert(args):
     # user-facing --embolden is in final-pixel 1/64 units; the glyph is rendered
     # at em*supersample so scale up by supersample to keep the visual strength
     # independent of the supersample factor.
-    raster = RasterCache(face, em * args.supersample, args.threshold,
+    raster = RasterCache(face, args.face_index, args.font,
+                         em * args.supersample, args.threshold,
                          embolden=getattr(args, 'embolden', 0) * args.supersample)
     # coverage arrays are floats 0..1 regardless of supersampling
 
@@ -360,8 +409,8 @@ def convert(args):
                 a, b = line.split()
                 pua[int(a, 16)] = int(b, 16)
 
-    def scaled_ink(gid, wide):
-        ink = raster.get(gid)
+    def scaled_ink(key, wide):
+        ink = raster.get(key)  # key is (face_index, glyph_id)
         if args.supersample != 1:
             # downsample em*ss -> em by area coverage before cell resampling
             ss = args.supersample
@@ -385,6 +434,12 @@ def convert(args):
     def is_excluded(cp):
         return any(lo <= cp <= hi for lo, hi in excluded)
 
+    # Glyph IR: per-codepoint (status, bitmap_bytes, wide) triple. Status is a
+    # GlyphStatus int; bitmap_bytes is the packed row-major MSB-first data
+    # (narrow_bytes for narrow, wide_bytes for wide); wide is bool.
+    # Rejected/excluded/missing entries carry bitmap_bytes=None.
+    ir = {}
+
     for cp in range(ncp):
         w = width_map.get(cp, 1)
         if getattr(args, 'force_narrow', False) and w != 0:
@@ -394,21 +449,32 @@ def convert(args):
         wide = (w == 2)
 
         src_cp = pua.get(cp, cp)
-        gid = cmap.get(src_cp, 0)
+        key = cmap.get(src_cp)  # (face_index, glyph_id) or None
         if cp in pua:
             stats['pua'] += 1
 
-        if is_excluded(cp):
-            gid = 0
+        is_excl = is_excluded(cp)
+        if is_excl:
+            key = None
 
-        if w == 0 or gid == 0:
-            stats['zero' if w == 0 else 'missing'] += 1
+        if w == 0:
+            stats['zero'] += 1
+            cellpair = bytes(cell_w // 8 * cell_h * 2)
+            ir[cp] = (GlyphStatus.ZERO_WIDTH, None, wide)
+        elif key is None or key[1] == 0:
+            if is_excl:
+                stats['missing'] += 1
+                ir[cp] = (GlyphStatus.EXCLUDED, None, wide)
+            else:
+                stats['missing'] += 1
+                ir[cp] = (GlyphStatus.MISSING, None, wide)
             cellpair = bytes(cell_w // 8 * cell_h * 2)
         else:
-            bits2 = scaled_ink(gid, wide)
+            bits2 = scaled_ink(key, wide)
             if not quality_check(bits2):
                 stats['blank_fallback'] += 1
                 cellpair = bytes(cell_w // 8 * cell_h * 2)
+                ir[cp] = (GlyphStatus.REJECTED, None, wide)
             else:
                 stats['wide' if wide else 'narrow'] += 1
                 left = bits2[:, :cell_w]
@@ -417,6 +483,10 @@ def convert(args):
                 else:
                     right = np.zeros((cell_h, cell_w), dtype=bool)
                 cellpair = pack_cell(left) + pack_cell(right)
+                # legitimate-blank glyphs (e.g. space) pass quality_check by
+                # having no ink at all but valid glyph id; detected by zero ink
+                status = GlyphStatus.BLANK if not bits2.any() else GlyphStatus.PRESENT
+                ir[cp] = (status, bytes(cellpair), wide)
 
             if report_cps and cp in report_cps:
                 print(f"U+{cp:04X} width={w} gid={gid}", file=sys.stderr)
@@ -436,16 +506,32 @@ def convert(args):
         with open(args.output, 'wb') as f:
             f.write(out)
     else:
-        write_header(out, args.output, args.size)
+        write_header(out, args.output, args.size,
+                     license_spdx=getattr(args, 'license_spdx', 'GPL-2.0'),
+                     license_note=getattr(args, 'license_note', None))
     print(f"wrote {args.output} ({len(out)} bytes of font data)", file=sys.stderr)
 
+    sparse_out = getattr(args, 'sparse', None)
+    if sparse_out:
+        cell_w = args.size // 2
+        cell_h = args.size
+        info = write_sparse(ir, sparse_out, cell_w, cell_h,
+                            license_spdx=getattr(args, 'license_spdx', 'GPL-2.0'),
+                            license_note=getattr(args, 'license_note', None))
+        print(f"wrote {sparse_out} (sparse: {info['total_bytes']} total, "
+              f"{info['glyph_bytes']} glyphs, {info['dir_bytes']} dir, "
+              f"{info['pages']} pages)", file=sys.stderr)
 
-def write_header(data, path, size):
+
+def write_header(data, path, size, license_spdx='GPL-2.0', license_note=None):
     cell_bytes = (size // 2 // 8) * size
     per_glyph = cell_bytes * 2
     n = len(data)
     with open(path, 'w') as f:
-        f.write("/* SPDX-License-Identifier: GPL-2.0 */\n")
+        f.write(f"/* SPDX-License-Identifier: {license_spdx} */\n")
+        if license_note:
+            for line in license_note.strip().splitlines():
+                f.write(f"/* {line} */\n")
         f.write(f"/* generated by cjktty_fontgen.py — {size}x{size} CJK console font */\n")
         glyphs = n // per_glyph
         for g in range(glyphs):
@@ -462,6 +548,123 @@ def write_header(data, path, size):
                     chunk = data[cbase + off: cbase + off + bytes_per_line]
                     f.write(','.join(f"0x{b:02x}" for b in chunk) + ',\n')
         f.flush()
+
+
+def write_sparse(ir, path, cell_w, cell_h, license_spdx='GPL-2.0',
+                 license_note=None):
+    """Serialize per-codepoint IR to CJKF v1 sparse format.
+
+    ir: dict cp -> (GlyphStatus, bitmap_bytes|None, wide). Only PRESENT and
+    BLANK entries are emitted into the glyph blob; other statuses collapse
+    to absence in the coverage bitmap.
+
+    Layout per SPARSE_FORMAT.md v1: 64-byte header, sparse page directory
+    with SPARSE_MIXED entries (both bitmaps present), then concatenated
+    glyph data.
+    """
+    import struct
+    narrow_bytes = (cell_w // 8) * cell_h
+    wide_bytes = narrow_bytes * 2
+
+    # Group present/blank codepoints by Unicode page (cp >> 8)
+    pages = {}
+    for cp, (status, bitmap, wide) in sorted(ir.items()):
+        if status not in (GlyphStatus.PRESENT, GlyphStatus.BLANK):
+            continue
+        if bitmap is None:
+            continue
+        pg = cp >> 8
+        pages.setdefault(pg, []).append((cp, bitmap, wide))
+
+    page_ids = sorted(pages.keys())
+    page_count = len(page_ids)
+
+    # Serialize license text
+    lic_lines = [f"SPDX-License-Identifier: {license_spdx}"]
+    if license_note:
+        lic_lines.append(license_note)
+    license_blob = ('\n'.join(lic_lines) + '\n').encode('utf-8')
+
+    # Layout: header(64) + license + dir + glyph data
+    dir_entry_size = 12 + 32 + 32  # SPARSE_MIXED fixed layout
+    header_size = 64
+    license_offset = header_size
+    dir_offset = license_offset + len(license_blob)
+    glyph_offset = dir_offset + dir_entry_size * page_count
+
+    # First pass: build glyph blob and compute per-page data offsets
+    glyph_blob = bytearray()
+    page_entries = []
+    for pg in page_ids:
+        coverage = bytearray(32)
+        width_bm = bytearray(32)
+        data_offset = glyph_offset + len(glyph_blob)
+        # glyphs in cp order
+        for cp, bitmap, wide in sorted(pages[pg]):
+            idx = cp & 0xFF
+            coverage[idx // 8] |= (1 << (idx % 8))
+            if wide:
+                width_bm[idx // 8] |= (1 << (idx % 8))
+            # bitmap is already packed cellpair in cjktty order: for narrow
+            # it's narrow_bytes of cell 0 + narrow_bytes of zero cell 1; for
+            # wide it's narrow_bytes of left half + narrow_bytes of right.
+            # We re-pack: narrow glyph takes only its left cell bytes,
+            # wide takes both cells concatenated in row order.
+            half = narrow_bytes
+            left = bitmap[:half]
+            right = bitmap[half:2*half]
+            if wide:
+                glyph_blob += left + right  # wide_bytes total
+            else:
+                glyph_blob += left  # narrow_bytes only
+        page_entries.append((pg, data_offset, bytes(coverage), bytes(width_bm)))
+
+    glyph_length = len(glyph_blob)
+
+    # Header
+    header = struct.pack(
+        '<4sHBBHHHHIIIIIIHH20s',
+        b'CJKF',          # magic
+        1,                # format_version
+        cell_w,           # cell_w
+        cell_h,           # cell_h
+        narrow_bytes,     # narrow_bytes
+        wide_bytes,       # wide_bytes
+        0b01,             # flags: wide glyphs present
+        page_count,       # page_count
+        dir_offset,       # dir_offset
+        glyph_offset,     # glyph_offset
+        glyph_length,     # glyph_length
+        license_offset,   # license_offset
+        len(license_blob),# license_length
+        cell_h - 3,       # baseline (heuristic)
+        cell_h,           # em_size (square em)
+        0x0F00,           # unicode_version 15.0
+        b'\x00' * 20,     # reserved
+    )
+    assert len(header) == 64, f"header size {len(header)}"
+
+    # Serialize directory
+    dir_blob = bytearray()
+    SPARSE_MIXED = 6
+    for pg, data_offset, coverage, width_bm in page_entries:
+        dir_blob += struct.pack('<IB3xI', pg, SPARSE_MIXED, data_offset)
+        dir_blob += coverage
+        dir_blob += width_bm
+
+    with open(path, 'wb') as f:
+        f.write(header)
+        f.write(license_blob)
+        f.write(dir_blob)
+        f.write(glyph_blob)
+
+    total = header_size + len(license_blob) + len(dir_blob) + glyph_length
+    return {
+        'pages': page_count,
+        'glyph_bytes': glyph_length,
+        'dir_bytes': len(dir_blob),
+        'total_bytes': total,
+    }
 
 
 def main():
@@ -504,6 +707,12 @@ def main():
                    help='treat every glyph as narrow: cell 0 only, cell 1 zeroed')
     p.add_argument('--force-wide', action='store_true',
                    help='treat every glyph as wide: pixels span both cells')
+    p.add_argument('--license-spdx', default='GPL-2.0',
+                   help='SPDX license identifier written into the generated header. Must reflect the SOURCE FONT license, not the generator license — e.g. "OFL-1.1", "IPA", "CC-BY-ND-3.0", "GPL-2.0+". Default GPL-2.0 is wrong for most fonts; always set this')
+    p.add_argument('--license-note',
+                   help='freeform license attribution lines embedded as comments in the header (copyright holders, license spell-out, reserved font names)')
+    p.add_argument('--sparse',
+                   help='also write a CJKF v1 sparse-format file at this path (see SPARSE_FORMAT.md)')
     p.add_argument('--verbose-cp', type=lambda s: [int(x, 16) for x in s.split(',')],
                    help='comma separated hex code points to dump bitmaps for debugging')
     args = p.parse_args()
