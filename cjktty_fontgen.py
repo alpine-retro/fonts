@@ -622,15 +622,16 @@ def write_sparse(ir, path, cell_w, cell_h, license_spdx='GPL-2.0',
     glyph_length = len(glyph_blob)
 
     # Header
+    flags = 0b01 if any(any(wb) for _, _, _, wb in page_entries) else 0
     header = struct.pack(
-        '<4sHBBHHHHIIIIIIHH20s',
+        '<4sHBBHHHHIIIIIHHI20s',
         b'CJKF',          # magic
         1,                # format_version
         cell_w,           # cell_w
         cell_h,           # cell_h
         narrow_bytes,     # narrow_bytes
         wide_bytes,       # wide_bytes
-        0b01,             # flags: wide glyphs present
+        flags,            # bit0: wide glyphs present
         page_count,       # page_count
         dir_offset,       # dir_offset
         glyph_offset,     # glyph_offset
