@@ -25,6 +25,7 @@ preceding glyph and never renders them standalone.
 """
 
 import argparse
+import ctypes
 import unicodedata
 import sys
 import os
@@ -129,8 +130,15 @@ def render_glyph(face, gid, em, threshold, embolden=0):
     if embolden:
         # bitmap strikes have no outline; guard against non-outline formats
         if face.glyph.format == freetype.FT_GLYPH_FORMAT_OUTLINE:
-            freetype.FT_Outline_EmboldenXY(face.glyph.outline._FT_Outline,
-                                           embolden, embolden)
+            # freetype-py >= 2.5 exposes the FT_Outline struct by value
+            # and leaves FT_Outline_EmboldenXY with no argtypes, so
+            # passing it directly hands the C API a struct by value
+            # where it expects a pointer and crashes; older releases
+            # expose a pointer already.
+            outline = face.glyph.outline._FT_Outline
+            if not isinstance(outline, ctypes._Pointer):
+                outline = ctypes.byref(outline)
+            freetype.FT_Outline_EmboldenXY(outline, embolden, embolden)
         else:
             freetype.FT_GlyphSlot_Embolden(face.glyph._FT_GlyphSlot)
     face.glyph.render(freetype.FT_RENDER_MODE_NORMAL)
