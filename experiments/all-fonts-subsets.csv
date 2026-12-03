@@ -1,0 +1,16 @@
+font,profile,container_bytes,packbits8k,lz4_2k,lz4hc8k,lz4hc8k_pct,deflate8k,deflate8k_pct
+chillbitmap-ko,essential,114266,101884,62734,46778,40.9%,35858,31.4%
+chillbitmap-ko,modern,362642,342953,141604,97796,27.0%,68101,18.8%
+chillbitmap-towns,romdelta,1361466,1231348,896041,744298,54.7%,597725,43.9%
+fusion-bold-pixel-ko,essential,108824,96717,61341,44629,41.0%,32022,29.4%
+fusion-bold-pixel-ko,modern,362564,347720,157256,106749,29.4%,70543,19.5%
+fusion-bold-pixel-towns,romdelta,922496,878903,572964,443488,48.1%,311595,33.8%
+fusion-pixel-ko,essential,108819,95524,62006,44349,40.8%,32334,29.7%
+fusion-pixel-ko,modern,362559,343611,160759,109074,30.1%,73621,20.3%
+fusion-pixel-towns,romdelta,922491,877821,590954,460585,49.9%,327449,35.5%
+poxiao-pixel-ko,essential,114244,101566,61998,43781,38.3%,32673,28.6%
+poxiao-pixel-ko,modern,362620,347376,153963,102444,28.3%,70351,19.4%
+poxiao-pixel-towns,romdelta,785784,702064,444262,336531,42.8%,245293,31.2%
+unifont-ko,essential,114277,100633,61336,45338,39.7%,34349,30.1%
+unifont-ko,modern,362621,346733,136768,95330,26.3%,65625,18.1%
+unifont-towns,romdelta,1369813,1261374,900986,751508,54.9%,584548,42.7%
