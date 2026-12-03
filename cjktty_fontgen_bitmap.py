@@ -14,7 +14,8 @@ import sys
 import numpy as np
 import freetype
 
-from cjktty_fontgen import build_width_map, load_cmap, pack_cell, write_header
+from cjktty_fontgen import (GlyphStatus, build_width_map, load_cmap,
+                            pack_cell, write_header, write_sparse)
 
 
 def scale_bitmap(arr, fx, fy=None):
@@ -114,6 +115,7 @@ def convert_bitmap(args):
         return any(lo <= cp <= hi for lo, hi in excluded)
 
     out = bytearray()
+    ir = {}
     stats = {'wide': 0, 'narrow': 0, 'zero': 0, 'missing': 0, 'blank': 0}
 
     empty_cell = bytes(cell_w // 8 * cell_h * 2)
@@ -137,11 +139,13 @@ def convert_bitmap(args):
             if bits is None or not bits.any():
                 stats['blank'] += 1
                 cellpair = empty_cell
+                ir[cp] = (GlyphStatus.BLANK, cellpair, wide)
             else:
                 stats['wide' if wide else 'narrow'] += 1
                 left = bits[:, :cell_w]
                 right = bits[:, cell_w:] if wide else np.zeros((cell_h, cell_w), dtype=bool)
                 cellpair = pack_cell(left) + pack_cell(right)
+                ir[cp] = (GlyphStatus.PRESENT, cellpair, wide)
         out.extend(cellpair)
 
         if cp % 8192 == 0:
@@ -157,6 +161,12 @@ def convert_bitmap(args):
         write_header(bytes(out), args.output, args.size,
                      license_spdx=getattr(args, 'license_spdx', 'GPL-2.0'),
                      license_note=getattr(args, 'license_note', None))
+
+    if args.sparse:
+        write_sparse(ir, args.sparse, cell_w, cell_h,
+                     license_spdx=getattr(args, 'license_spdx', 'GPL-2.0'),
+                     license_note=getattr(args, 'license_note', None))
+        print(f"wrote {args.sparse} (sparse CJKF)")
 
 
 def main():
@@ -185,6 +195,8 @@ def main():
                    help='SPDX license identifier written into the generated header. Must reflect the SOURCE FONT license (e.g. "OFL-1.1", "IPA", "GPL-2.0+"), NOT the converter license')
     p.add_argument('--license-note',
                    help='freeform license attribution lines embedded as comments in the header')
+    p.add_argument('--sparse',
+                   help='also write a sparse CJKF container (kernel cjkfont format) to this path')
     args = p.parse_args()
     if not os.path.exists(args.font):
         sys.exit(f"font not found: {args.font}")

@@ -235,6 +235,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("input")
     ap.add_argument("-o", "--output", default="compress.csv")
+    ap.add_argument("--quick", action="store_true",
+                    help="only the representative points (8 KiB blocks, "
+                         "2/8 KiB LZ4): for per-font sweeps")
     args = ap.parse_args()
 
     blob, glyphs, stream, overhead = parse_cjkf(args.input)
@@ -246,19 +249,25 @@ def main():
         "note": "CJKF v1 baseline, header+license+page dir in overhead",
     }]
 
-    for bs in (512, 1024, 2048, 4096, 8192):
+    if args.quick:
+        pb_bs, rle_bs = (8192,), (8192,)
+        lz4_bs, hc_bs, def_bs = (2048, 8192), (8192,), (8192,)
+    else:
+        pb_bs = rle_bs = lz4_bs = (512, 1024, 2048, 4096, 8192)
+        hc_bs, def_bs = (2048, 8192), (2048, 4096, 8192)
+    for bs in pb_bs:
         rows.append(block_stats(stream, glyphs, bs, packbits,
                                 "packbits", 60, 0))
-    for bs in (512, 1024, 2048, 4096, 8192):
+    for bs in rle_bs:
         rows.append(block_stats(stream, glyphs, bs, rle, "rle", 60, 0))
-    for bs in (512, 1024, 2048, 4096, 8192):
+    for bs in lz4_bs:
         rows.append(block_stats(stream, glyphs, bs, lz4_compress,
                                 "lz4", LZ4_TEXT_BYTES, bs))
-    for bs in (2048, 8192):
+    for bs in hc_bs:
         rows.append(block_stats(stream, glyphs, bs,
                                 lambda b: lz4_compress(b, hc=True),
                                 "lz4hc", LZ4_TEXT_BYTES, bs))
-    for bs in (2048, 4096, 8192):
+    for bs in def_bs:
         rows.append(block_stats(stream, glyphs, bs, deflate, "deflate",
                                 ZLIB_TEXT_BYTES, ZLIB_WORKSPACE))
 
