@@ -1,0 +1,4 @@
+fonttools
+freetype-py
+numpy
+pillow
