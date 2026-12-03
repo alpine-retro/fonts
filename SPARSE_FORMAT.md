@@ -68,7 +68,7 @@ off  size  field
 7    1     cell_h          row height (8/12/16/24/32)
 8    2     narrow_bytes    = cell_w/8 * cell_h  (e.g. 16 for 8x16)
 10   2     wide_bytes      = narrow_bytes * 2   (e.g. 32)
-12   2     flags           bit0=wide_glyphs_present
+12   2     flags           bit0=wide_glyphs_present, bit1=LZ4 blocks
 14   2     page_count      number of present Unicode pages
 16   4     dir_offset      byte offset of page directory
 20   4     glyph_offset    byte offset of glyph data blob
@@ -78,7 +78,7 @@ off  size  field
 36   2     baseline        pixels from top of cell to baseline
 38   2     em_size         design em square in pixels
 40   4     unicode_version (e.g. 0x0F00 for 15.0) — pin Unicode data version
-44   20    reserved (must be zero)
+44   20    reserved (must be zero; block_size u32 at 44 when bit1 set)
 ```
 
 ### Page directory entry (sparse, one per present Unicode page)
@@ -114,6 +114,32 @@ lossless optimizations to add after benchmarking.
 Concatenated row-major MSB-first bitmaps. Narrow = narrow_bytes, wide =
 wide_bytes (fixed ratio 2×). No per-glyph length prefix — offset computed
 from bitmaps.
+
+### LZ4 block variant (flag bit1)
+
+When bit1 is set the glyph data blob is stored as fixed-size LZ4 blocks.
+The rest of the container keeps its shape:
+
+- `reserved[0..3]` holds the block size as a u32 (a power of two between
+  512 and 8192); `reserved[4..19]` must be zero.
+- Page `data_offset` values become offsets into the uncompressed glyph
+  stream (starting at 0), and the pages must tile that stream without
+  gaps or overlap, in directory order.
+- A block directory of 7-byte entries follows the page directory
+  immediately (`dir_offset + page_count * 76`), one entry per block:
+  u32 file offset, u16 stored length, u8 flags (bit0 = stored raw). A
+  compressed block must be shorter than its uncompressed size; a raw
+  block must be exactly equal to it. Blocks appear in stream order and
+  must not overlap.
+- The block directory ends at or before `glyph_offset`; the stored
+  blocks live inside `[glyph_offset, glyph_offset + glyph_length)`.
+- `glyph_length` is the compressed storage size; the uncompressed
+  stream length is implied by the page table.
+
+`scripts/cjk/cjkfpack.py` (kernel tree) performs the packing with LZ4 HC
+and stores incompressible blocks raw, and `check_cjkf.py` validates both
+variants. The kernel decoder keeps one decompressed block per font and
+splices glyphs that cross a block boundary.
 
 ## O(1) bounded random access via rank
 
@@ -175,7 +201,7 @@ Byte counts belong to **storage**, not character semantics:
 |---|---|
 | Single glyph fixed-size | NO — derived from geometry |
 | Unicode page | yes, derivable; optionally stored for validation |
-| Compressed block (future) | MUST store both compressed + decompressed |
+| Compressed block (flag bit1) | yes — stored length; size from header |
 | Whole file | MUST validate header/glyph lengths |
 | Provider output buffer | yes — return actual length written |
 
@@ -190,7 +216,6 @@ Byte counts belong to **storage**, not character semantics:
 
 ## Open items deferred to v2+
 
-- Compression (RLE/LZ4) per-block — needs compressed+raw lengths
 - Hangul composition glyphs (jamo → syllable)
 - Non-BMP support (header has room; v1 implements BMP only)
 - Combining character rendering policy
